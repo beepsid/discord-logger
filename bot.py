@@ -63,12 +63,13 @@ def _report_time(raw: str) -> dt.time | None:
         return None
     try:
         h, m = (int(p) for p in raw.split(":"))
-        return dt.time(h, m, tzinfo=TZ)
+        return dt.time(h, m)  # wall-clock time in TZ
     except ValueError:
         sys.exit("SUMMARY_TIME must look like HH:MM (24h), or be empty to turn the summary off")
 
 
 SUMMARY_AT = _report_time(os.getenv("SUMMARY_TIME", "23:59"))
+SUMMARY_KEY = "summary_last_sent"  # meta key: date of the last summary posted
 DB_PATH = os.getenv("DB_PATH", "presence.db").strip() or "presence.db"
 # How often the bot saves a timestamp to the database. Lower = less time lost
 # if it crashes; higher = fewer wake-ups (better battery on a phone).
@@ -109,6 +110,24 @@ def window(period: str) -> tuple[float, float, str]:
     if period == "month":
         return (now - dt.timedelta(days=30)).timestamp(), now.timestamp(), "Last 30 days"
     return midnight.timestamp(), now.timestamp(), "Today"
+
+
+def summary_moment(day: dt.date, at: dt.time) -> dt.datetime:
+    return dt.datetime.combine(day, at, tzinfo=TZ)
+
+
+def due_summary_day(now: dt.datetime, at: dt.time, last_sent: dt.date | None) -> dt.date | None:
+    """The day whose summary should be posted now, or None.
+
+    Only the most recent missed day is returned, so a bot that was down for a
+    while posts one catch-up summary rather than a burst of old ones.
+    """
+    day = now.date()
+    if now < summary_moment(day, at):
+        day -= dt.timedelta(days=1)
+    if last_sent is not None and day <= last_sent:
+        return None
+    return day
 
 
 def fmt(seconds: float) -> str:
@@ -174,6 +193,7 @@ class Tracker(discord.Client):
         # real start time is unknown and durations are shown as "at least".
         self.since: dict[int, tuple[str, float, bool]] = {}         # user -> (status, started, exact)
         self.online_since: dict[int, tuple[float, bool]] = {}       # user -> (came online, exact)
+        self.sending_summary = False
 
     async def setup_hook(self) -> None:
         self.store.close_stale()
@@ -183,15 +203,17 @@ class Tracker(discord.Client):
             await self.tree.sync(guild=guild)
         else:
             await self.tree.sync()
+        if SUMMARY_AT and self.store.get_meta(SUMMARY_KEY) is None:
+            # First run: don't post a summary for a day we never tracked.
+            first = due_summary_day(dt.datetime.now(TZ), SUMMARY_AT, None)
+            self.store.set_meta(SUMMARY_KEY, first.isoformat())
         self.heartbeat.change_interval(seconds=HEARTBEAT_SECONDS)
         self.heartbeat.start()
-        if SUMMARY_AT:
-            self.daily_summary.change_interval(time=SUMMARY_AT)
-            self.daily_summary.start()
 
     async def on_ready(self) -> None:
         log.info("Logged in as %s, tracking %d user(s)", self.user, len(TRACKED))
         self.snapshot()
+        await self.maybe_send_summary()
 
     def find_member(self, user_id: int) -> discord.Member | None:
         for guild in self.guilds:
@@ -267,8 +289,9 @@ class Tracker(discord.Client):
         return False
 
     async def notify(self, text: str | None = None, *, ping: bool = False,
-                     embeds: list[discord.Embed] | None = None) -> None:
+                     embeds: list[discord.Embed] | None = None) -> bool:
         """Send to NOTIFY_CHANNEL_ID, or DM the owners if no channel is set.
+        Returns False if sending failed.
 
         Never sends anything to a tracked account: OWNERS can't contain tracked
         IDs (checked at startup), and the channel is skipped if a tracked
@@ -284,7 +307,7 @@ class Tracker(discord.Client):
                         text, embeds=embeds or [],
                         allowed_mentions=discord.AllowedMentions(users=ping, everyone=False, roles=False),
                     )
-                    return
+                    return True
                 log.error("A tracked account can see the alert channel, so the alert was sent by DM "
                           "instead. Make the channel private (see README).")
             for owner_id in OWNERS:  # DMs always notify, no mention needed
@@ -292,23 +315,40 @@ class Tracker(discord.Client):
                     continue
                 user = self.get_user(owner_id) or await self.fetch_user(owner_id)
                 await user.send(text, embeds=embeds or [])
+            return True
         except discord.HTTPException as e:
             log.warning("Couldn't send message: %s", e)
+            return False
 
     @tasks.loop(seconds=60)  # real interval set from HEARTBEAT_SECONDS in setup_hook
     async def heartbeat(self) -> None:
         self.store.heartbeat()
+        await self.maybe_send_summary()
 
-    @tasks.loop(hours=24)  # real time set from SUMMARY_TIME in setup_hook
-    async def daily_summary(self) -> None:
-        start, end, _ = window("today")
-        embeds = [self.stats_embed(uid, start, end, "Daily summary") for uid in sorted(TRACKED)]
-        if embeds:
-            await self.notify(embeds=embeds[:10])
+    async def maybe_send_summary(self) -> None:
+        """Post the daily summary once SUMMARY_TIME has passed.
 
-    @daily_summary.before_loop
-    async def _wait_ready(self) -> None:
-        await self.wait_until_ready()
+        Checked on every heartbeat instead of using one long timer: on a phone,
+        timers stop while Android deep-sleeps, which made the summary arrive
+        hours late. If it's late anyway, it still covers the right day.
+        """
+        if not SUMMARY_AT or self.sending_summary or not self.is_ready():
+            return
+        raw = self.store.get_meta(SUMMARY_KEY)
+        last = dt.date.fromisoformat(raw) if raw else None
+        day = due_summary_day(dt.datetime.now(TZ), SUMMARY_AT, last)
+        if day is None:
+            return
+        self.sending_summary = True
+        try:
+            start = summary_moment(day, dt.time(0, 0)).timestamp()
+            end = summary_moment(day, SUMMARY_AT).timestamp()
+            label = f"Daily summary · {day:%a %d %b}"
+            embeds = [self.stats_embed(uid, start, end, label) for uid in sorted(TRACKED)]
+            if not embeds or await self.notify(embeds=embeds[:10]):
+                self.store.set_meta(SUMMARY_KEY, day.isoformat())
+        finally:
+            self.sending_summary = False
 
     def stats_embed(self, user_id: int, start: float, end: float, label: str) -> discord.Embed:
         totals, mobile = self.store.totals(user_id, start, end)
