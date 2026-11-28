@@ -9,6 +9,7 @@ variables / a local `.env` file that is git-ignored.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import logging
 import os
@@ -457,6 +458,22 @@ async def timeline(
     await interaction.response.send_message(
         embed=discord.Embed(title=f"Timeline · {label}", description=text[:4000], color=0x5865F2),
         ephemeral=True,
+    )
+
+
+@client.tree.command(description="Start a timer (10 seconds by default)")
+@app_commands.default_permissions(administrator=True)
+@app_commands.guild_only()
+@app_commands.describe(seconds="How long to wait, 1 to 600 seconds")
+async def timer(interaction: discord.Interaction, seconds: app_commands.Range[int, 1, 600] = 10) -> None:
+    if not await guard(interaction):
+        return
+    ends = int(time.time()) + seconds
+    await interaction.response.send_message(f"⏱️ Timer set for **{fmt(seconds)}**, ends <t:{ends}:R>")
+    await asyncio.sleep(seconds)
+    await interaction.followup.send(
+        f"⏰ {interaction.user.mention} time's up! ({fmt(seconds)})",
+        allowed_mentions=discord.AllowedMentions(users=[interaction.user], everyone=False, roles=False),
     )
 
 
