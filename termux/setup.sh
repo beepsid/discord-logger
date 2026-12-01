@@ -7,8 +7,9 @@ REPO="$PWD"
 
 echo "==> Installing packages"
 pkg update -y
-# clang is needed to build one of discord.py's dependencies on Android
-pkg install -y python git clang nano
+# clang is needed to build one of discord.py's dependencies on Android, and
+# rust to build pydantic-core and jiter (used by the AI assistant's SDK)
+pkg install -y python git clang nano rust
 
 echo "==> Installing Python requirements (this can take a few minutes)"
 # Use the pure-Python versions of aiohttp's helpers: faster to install, same behaviour

@@ -14,6 +14,7 @@ import datetime as dt
 import io
 import logging
 import os
+import re
 import sys
 import time
 from zoneinfo import ZoneInfo
@@ -23,6 +24,7 @@ from discord import app_commands
 from discord.ext import tasks
 from dotenv import load_dotenv
 
+from ai import Assistant
 from storage import Store
 
 load_dotenv()
@@ -72,6 +74,7 @@ def _report_time(raw: str) -> dt.time | None:
 
 SUMMARY_AT = _report_time(os.getenv("SUMMARY_TIME", "23:59"))
 SUMMARY_KEY = "summary_last_sent"  # meta key: date of the last summary posted
+AI_KEY = "ai_assistant"  # meta key: "on" when owners have turned the AI assistant on
 DB_PATH = os.getenv("DB_PATH", "presence.db").strip() or "presence.db"
 # How often the bot saves a timestamp to the database. Lower = less time lost
 # if it crashes; higher = fewer wake-ups (better battery on a phone).
@@ -188,7 +191,7 @@ class Tracker(discord.Client):
         intents = discord.Intents.default()
         intents.presences = True  # privileged: enable in the Developer Portal
         intents.members = True    # privileged: enable in the Developer Portal
-        intents.message_content = True  # privileged: needed by /export
+        intents.message_content = True  # privileged: needed by /export and the AI assistant
         super().__init__(intents=intents)
         self.tree = app_commands.CommandTree(self)
         self.store = Store(DB_PATH)
@@ -197,6 +200,7 @@ class Tracker(discord.Client):
         self.since: dict[int, tuple[str, float, bool]] = {}         # user -> (status, started, exact)
         self.online_since: dict[int, tuple[float, bool]] = {}       # user -> (came online, exact)
         self.sending_summary = False
+        self.assistant = Assistant()
 
     async def setup_hook(self) -> None:
         self.store.close_stale()
@@ -212,6 +216,22 @@ class Tracker(discord.Client):
             self.store.set_meta(SUMMARY_KEY, first.isoformat())
         self.heartbeat.change_interval(seconds=HEARTBEAT_SECONDS)
         self.heartbeat.start()
+
+    async def on_message(self, message: discord.Message) -> None:
+        """@mention the bot to talk to the AI assistant (when an owner has turned it on)."""
+        if message.author.bot or message.guild is None or self.user not in message.mentions:
+            return
+        if self.store.get_meta(AI_KEY) != "on":
+            await message.reply("The AI assistant is turned off right now.", mention_author=False)
+            return
+        prompt = re.sub(rf"<@!?{self.user.id}>", "", message.content).strip()
+
+        async def send(*args, **kwargs):
+            kwargs.setdefault("mention_author", False)
+            kwargs.setdefault("allowed_mentions", discord.AllowedMentions.none())
+            return await message.reply(*args, **kwargs)
+
+        await self.assistant.handle(message.author, message.channel, prompt, send)
 
     async def on_ready(self) -> None:
         log.info("Logged in as %s, tracking %d user(s)", self.user, len(TRACKED))
@@ -571,6 +591,31 @@ async def export(interaction: discord.Interaction) -> None:
         log.info("Exported %d messages from a channel", len(lines))
     finally:
         exporting.discard(interaction.user.id)
+
+@client.tree.command(name="ai", description="Turn the AI assistant on or off (owners only)")
+@app_commands.default_permissions(administrator=True)
+@app_commands.guild_only()
+@app_commands.describe(state="On, off, or show whether it's on. Leave empty to flip it.")
+@app_commands.choices(state=[
+    app_commands.Choice(name="On", value="on"),
+    app_commands.Choice(name="Off", value="off"),
+    app_commands.Choice(name="Status", value="status"),
+])
+async def ai_toggle(interaction: discord.Interaction, state: app_commands.Choice[str] | None = None) -> None:
+    if not await guard(interaction):
+        return
+    current = client.store.get_meta(AI_KEY) == "on"
+    value = state.value if state else ("off" if current else "on")  # no choice = flip it
+    if value != "status":
+        client.store.set_meta(AI_KEY, value)
+        current = value == "on"
+        log.info("AI assistant turned %s", value)
+    note = ("\n-# It won't answer yet: `ANTHROPIC_API_KEY` isn't set in `.env`."
+            if current and not client.assistant.enabled else "")
+    text = ("🤖 AI assistant is **on**. Anyone in the server can @mention me to use it."
+            if current else "🤖 AI assistant is **off**. I'll ignore requests until an owner turns it on.")
+    await interaction.response.send_message(text + note, ephemeral=True)
+
 
 # --------------------------------------------------------------------------- main
 

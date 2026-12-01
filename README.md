@@ -26,6 +26,27 @@ The tracked account still has to be in a server with the bot so the bot can see 
 
 Replies are ephemeral (only the person who runs the command sees them), and only the IDs in `OWNER_IDS` can use the commands.
 
+## AI assistant (optional)
+
+@mention the bot and ask in plain words, for example:
+
+- "@bot take me to the first message in this channel"
+- "@bot find where Riya talked about the trip"
+- "@bot summarise the last 50 messages"
+- "@bot make a voice channel called gaming in the Fun category"
+- "@bot give Riya the Friends role" · "@bot set slowmode to 10 seconds here"
+
+It's off until an owner runs **`/ai`** (only `OWNER_IDS` can; `/ai` flips it, or pick On / Off / Status).
+
+Safety:
+
+- Every action checks the Discord permissions of **the person who asked**, so nobody can do anything through the bot that they couldn't do by hand. Roles also follow Discord's role order.
+- Deleting a channel or messages shows **Yes / Cancel** buttons that only the person who asked can press.
+- It only reads channels the person asking can read. It has no access to the presence-tracking data.
+- One request at a time per person, with a 10 second cooldown.
+
+Setup: put an Anthropic API key in `.env` as `ANTHROPIC_API_KEY` (from <https://platform.claude.com>). Every request costs a little; `AI_MODEL` picks the model.
+
 ## Privacy
 
 No IDs, tokens or channels are written in the code. Everything private lives in a local `.env` file, which `.gitignore` keeps out of git, along with the database (`presence.db`) that holds your tracking history.
