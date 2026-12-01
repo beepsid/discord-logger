@@ -514,7 +514,8 @@ def split_export(lines: list[str], header: str, limit: int) -> list[bytes]:
 exporting: set[int] = set()  # users with an export running, so one person can't stack them
 
 
-# Open to everyone in the server: the file goes only to the person who ran it, by DM.
+# Open to everyone in the server: the file goes only to the person who ran it, by DM,
+# and the channel sees a public "Done!" that mentions them.
 @client.tree.command(description="Get every message in this channel as a text file in your DMs")
 @app_commands.guild_only()
 async def export(interaction: discord.Interaction) -> None:
@@ -531,14 +532,15 @@ async def export(interaction: discord.Interaction) -> None:
                                                 ephemeral=True)
         return
     exporting.add(interaction.user.id)
+    only_user = discord.AllowedMentions(users=[interaction.user], everyone=False, roles=False)
     try:
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer(thinking=True)  # public: "Bot is thinking..."
         try:
             lines = [export_line(m) async for m in channel.history(limit=None, oldest_first=True)]
         except discord.Forbidden:
             await interaction.followup.send(
                 "I don't have permission to read this channel's history. Ask an admin to give me "
-                "**View Channel** and **Read Message History** here.", ephemeral=True)
+                "**View Channel** and **Read Message History** here.")
             return
 
         now = dt.datetime.now(TZ)
@@ -558,13 +560,15 @@ async def export(interaction: discord.Interaction) -> None:
                 await interaction.user.send(summary if i == 0 else None, files=files)
         except discord.Forbidden:
             await interaction.followup.send(
-                "I couldn't DM you. Turn on **Direct Messages** for this server "
-                "(server name → Privacy Settings), then try again.", ephemeral=True)
+                f"❌ {interaction.user.mention} I couldn't DM you. Turn on **Direct Messages** for this "
+                "server (server name → Privacy Settings), then try again.", allowed_mentions=only_user)
             return
-        await interaction.followup.send(f"📬 Sent to your DMs ({len(lines)} messages).", ephemeral=True)
+        done = f"✅ Done! Export sent to your DMs {interaction.user.mention}"
+        try:
+            await interaction.followup.send(done, allowed_mentions=only_user)
+        except discord.NotFound:  # took over 15 minutes, so the interaction expired: post normally
+            await channel.send(done, allowed_mentions=only_user)
         log.info("Exported %d messages from a channel", len(lines))
-    except discord.NotFound:
-        pass  # took over 15 minutes, so the "sent" reply expired; the DM still went out
     finally:
         exporting.discard(interaction.user.id)
 

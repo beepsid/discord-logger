@@ -5,7 +5,7 @@ A small self-hosted Discord bot that tracks how long a user spends **online**, *
 - `/stats [period] [user]`: time per status for today, yesterday, the last 7 days or the last 30 days, plus time active on mobile
 - `/timeline [day] [user]`: every status change for a day, with the devices used
 - `/timer [seconds]`: pings you when the time is up (10 seconds by default, up to 600)
-- `/export`: anyone in the server can run it in a channel they can read; the bot DMs them every message in that channel as a `.txt` file (split into several files if it's too big)
+- `/export`: anyone in the server can run it in a channel they can read; the bot DMs them every message in that channel as a `.txt` file (split into several files if it's too big), then posts "✅ Done! Export sent to your DMs @them" in the channel
 - Alerts in a channel (or by DM):
   - **Comes online** → pings you: "🟢 Online · **you** came online on mobile, was offline for 3h 12m"
   - **Idle / do not disturb** → no ping: "🌙 Idle · was 🟢 Online for 45m"
