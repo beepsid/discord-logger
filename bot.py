@@ -511,49 +511,62 @@ def split_export(lines: list[str], header: str, limit: int) -> list[bytes]:
     return parts
 
 
-@client.tree.command(description="Save every message in this channel to a text file")
-@app_commands.default_permissions(administrator=True)
+exporting: set[int] = set()  # users with an export running, so one person can't stack them
+
+
+# Open to everyone in the server: the file goes only to the person who ran it, by DM.
+@client.tree.command(description="Get every message in this channel as a text file in your DMs")
 @app_commands.guild_only()
 async def export(interaction: discord.Interaction) -> None:
-    if not await guard(interaction):
-        return
     channel = interaction.channel
     if not hasattr(channel, "history"):
         await interaction.response.send_message("I can't read messages in this kind of channel.", ephemeral=True)
         return
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    started = time.monotonic()
-    try:
-        lines = [export_line(m) async for m in channel.history(limit=None, oldest_first=True)]
-    except discord.Forbidden:
-        await interaction.followup.send(
-            "I don't have permission to read this channel's history. Give me "
-            "**View Channel** and **Read Message History** here.", ephemeral=True)
+    if not interaction.permissions.read_message_history:
+        await interaction.response.send_message("You can't read this channel's history, so you can't export it.",
+                                                ephemeral=True)
         return
+    if interaction.user.id in exporting:
+        await interaction.response.send_message("You already have an export running. Wait for it to finish.",
+                                                ephemeral=True)
+        return
+    exporting.add(interaction.user.id)
+    try:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            lines = [export_line(m) async for m in channel.history(limit=None, oldest_first=True)]
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "I don't have permission to read this channel's history. Ask an admin to give me "
+                "**View Channel** and **Read Message History** here.", ephemeral=True)
+            return
 
-    now = dt.datetime.now(TZ)
-    header = (f"#{channel.name} · {interaction.guild.name}\n"
-              f"Exported {now:%Y-%m-%d %H:%M} ({TZ.key}) · {len(lines)} messages\n\n")
-    limit = (interaction.guild.filesize_limit if interaction.guild else 10 * 1024 * 1024) - 64 * 1024
-    parts = split_export(lines, header, limit)
-    base = f"{channel.name}-{now:%Y%m%d-%H%M}"
-    files = [discord.File(io.BytesIO(data), filename=f"{base}.txt" if len(parts) == 1 else f"{base}-part{i}.txt")
-             for i, data in enumerate(parts, 1)]
-    summary = f"📄 Exported **{len(lines)}** messages from {channel.mention}"
-    if len(parts) > 1:
-        summary += f" in {len(parts)} files"
-
-    # The interaction can only be answered for 15 minutes; after that, send by DM.
-    late = time.monotonic() - started > 14 * 60
-    for i in range(0, len(files), 10):  # Discord allows 10 files per message
-        batch = files[i:i + 10]
-        text = summary if i == 0 else None
-        if late:
-            await interaction.user.send(text, files=batch)
-        else:
-            await interaction.followup.send(text, files=batch, ephemeral=True)
-    log.info("Exported %d messages from a channel", len(lines))
-
+        now = dt.datetime.now(TZ)
+        header = (f"#{channel.name} · {interaction.guild.name}\n"
+                  f"Exported {now:%Y-%m-%d %H:%M} ({TZ.key}) · {len(lines)} messages\n\n")
+        limit = 10 * 1024 * 1024 - 64 * 1024  # DMs use the default 10 MB upload limit
+        parts = split_export(lines, header, limit)
+        base = f"{channel.name}-{now:%Y%m%d-%H%M}"
+        summary = f"📄 **{len(lines)}** messages from {channel.mention} in {interaction.guild.name}"
+        if len(parts) > 1:
+            summary += f" ({len(parts)} files)"
+        try:
+            for i in range(0, len(parts), 10):  # Discord allows 10 files per message
+                files = [discord.File(io.BytesIO(data),
+                                      filename=f"{base}.txt" if len(parts) == 1 else f"{base}-part{n}.txt")
+                         for n, data in enumerate(parts[i:i + 10], i + 1)]
+                await interaction.user.send(summary if i == 0 else None, files=files)
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "I couldn't DM you. Turn on **Direct Messages** for this server "
+                "(server name → Privacy Settings), then try again.", ephemeral=True)
+            return
+        await interaction.followup.send(f"📬 Sent to your DMs ({len(lines)} messages).", ephemeral=True)
+        log.info("Exported %d messages from a channel", len(lines))
+    except discord.NotFound:
+        pass  # took over 15 minutes, so the "sent" reply expired; the DM still went out
+    finally:
+        exporting.discard(interaction.user.id)
 
 # --------------------------------------------------------------------------- main
 

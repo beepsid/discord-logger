@@ -5,7 +5,7 @@ A small self-hosted Discord bot that tracks how long a user spends **online**, *
 - `/stats [period] [user]`: time per status for today, yesterday, the last 7 days or the last 30 days, plus time active on mobile
 - `/timeline [day] [user]`: every status change for a day, with the devices used
 - `/timer [seconds]`: pings you when the time is up (10 seconds by default, up to 600)
-- `/export`: saves every message in the channel you run it in to a `.txt` file, sent only to you (split into several files if it's too big)
+- `/export`: anyone in the server can run it in a channel they can read; the bot DMs them every message in that channel as a `.txt` file (split into several files if it's too big)
 - Alerts in a channel (or by DM):
   - **Comes online** → pings you: "🟢 Online · **you** came online on mobile, was offline for 3h 12m"
   - **Idle / do not disturb** → no ping: "🌙 Idle · was 🟢 Online for 45m"
@@ -18,7 +18,7 @@ To get a notification only when you come online, set the alert channel to **Only
 
 - `OWNER_IDS` (who gets alerts) is required, and the bot won't start if it contains a tracked ID.
 - Before every post, the bot checks that no tracked account can see the alert channel. If one can, the bot DMs the owners instead.
-- `/stats` and `/timeline` are hidden from everyone except server admins, and only `OWNER_IDS` can run them. Their replies are visible only to the person who ran them.
+- `/stats`, `/timeline` and `/timer` are hidden from everyone except server admins, and only `OWNER_IDS` can run them. Their replies are visible only to the person who ran them.
 
 To make the alert channel private: long-press the channel → **Edit Channel** → **Permissions** → turn on **Private Channel**. Then add only your main account; the bot can see it as an admin. Tracked accounts are left out automatically.
 
