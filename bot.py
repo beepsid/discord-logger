@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import io
 import logging
 import os
 import sys
@@ -187,6 +188,7 @@ class Tracker(discord.Client):
         intents = discord.Intents.default()
         intents.presences = True  # privileged: enable in the Developer Portal
         intents.members = True    # privileged: enable in the Developer Portal
+        intents.message_content = True  # privileged: needed by /export
         super().__init__(intents=intents)
         self.tree = app_commands.CommandTree(self)
         self.store = Store(DB_PATH)
@@ -475,6 +477,82 @@ async def timer(interaction: discord.Interaction, seconds: app_commands.Range[in
         f"⏰ {interaction.user.mention} time's up! ({fmt(seconds)})",
         allowed_mentions=discord.AllowedMentions(users=[interaction.user], everyone=False, roles=False),
     )
+
+
+def export_line(m: discord.Message) -> str:
+    """One message as a line of plain text for /export."""
+    when = m.created_at.astimezone(TZ).strftime("%Y-%m-%d %H:%M:%S")
+    parts = []
+    ref = m.reference.resolved if m.reference else None
+    if isinstance(ref, discord.Message):
+        parts.append(f"(reply to {ref.author.display_name})")
+    if m.clean_content:
+        parts.append(m.clean_content)
+    parts += [f"[file: {a.filename} {a.url}]" for a in m.attachments]
+    parts += [f"[sticker: {s.name}]" for s in m.stickers]
+    parts += [f"[embed: {e.title or e.description or e.url or 'no text'}]" for e in m.embeds]
+    if m.edited_at:
+        parts.append("(edited)")
+    text = " ".join(parts).replace("\n", "\n    ")
+    return f"[{when}] {m.author.display_name}: {text}\n"
+
+
+def split_export(lines: list[str], header: str, limit: int) -> list[bytes]:
+    """Group lines into files of at most `limit` bytes each."""
+    parts: list[bytes] = []
+    current = bytearray(header.encode())
+    for line in lines:
+        b = line.encode()
+        if len(current) + len(b) > limit and len(current) > len(header):
+            parts.append(bytes(current))
+            current = bytearray(header.encode())
+        current += b[:limit - len(current)]  # a single giant line is cut, not dropped
+    parts.append(bytes(current))
+    return parts
+
+
+@client.tree.command(description="Save every message in this channel to a text file")
+@app_commands.default_permissions(administrator=True)
+@app_commands.guild_only()
+async def export(interaction: discord.Interaction) -> None:
+    if not await guard(interaction):
+        return
+    channel = interaction.channel
+    if not hasattr(channel, "history"):
+        await interaction.response.send_message("I can't read messages in this kind of channel.", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    started = time.monotonic()
+    try:
+        lines = [export_line(m) async for m in channel.history(limit=None, oldest_first=True)]
+    except discord.Forbidden:
+        await interaction.followup.send(
+            "I don't have permission to read this channel's history. Give me "
+            "**View Channel** and **Read Message History** here.", ephemeral=True)
+        return
+
+    now = dt.datetime.now(TZ)
+    header = (f"#{channel.name} · {interaction.guild.name}\n"
+              f"Exported {now:%Y-%m-%d %H:%M} ({TZ.key}) · {len(lines)} messages\n\n")
+    limit = (interaction.guild.filesize_limit if interaction.guild else 10 * 1024 * 1024) - 64 * 1024
+    parts = split_export(lines, header, limit)
+    base = f"{channel.name}-{now:%Y%m%d-%H%M}"
+    files = [discord.File(io.BytesIO(data), filename=f"{base}.txt" if len(parts) == 1 else f"{base}-part{i}.txt")
+             for i, data in enumerate(parts, 1)]
+    summary = f"📄 Exported **{len(lines)}** messages from {channel.mention}"
+    if len(parts) > 1:
+        summary += f" in {len(parts)} files"
+
+    # The interaction can only be answered for 15 minutes; after that, send by DM.
+    late = time.monotonic() - started > 14 * 60
+    for i in range(0, len(files), 10):  # Discord allows 10 files per message
+        batch = files[i:i + 10]
+        text = summary if i == 0 else None
+        if late:
+            await interaction.user.send(text, files=batch)
+        else:
+            await interaction.followup.send(text, files=batch, ephemeral=True)
+    log.info("Exported %d messages from a channel", len(lines))
 
 
 # --------------------------------------------------------------------------- main

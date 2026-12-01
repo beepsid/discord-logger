@@ -5,6 +5,7 @@ A small self-hosted Discord bot that tracks how long a user spends **online**, *
 - `/stats [period] [user]`: time per status for today, yesterday, the last 7 days or the last 30 days, plus time active on mobile
 - `/timeline [day] [user]`: every status change for a day, with the devices used
 - `/timer [seconds]`: pings you when the time is up (10 seconds by default, up to 600)
+- `/export`: saves every message in the channel you run it in to a `.txt` file, sent only to you (split into several files if it's too big)
 - Alerts in a channel (or by DM):
   - **Comes online** → pings you: "🟢 Online · **you** came online on mobile, was offline for 3h 12m"
   - **Idle / do not disturb** → no ping: "🌙 Idle · was 🟢 Online for 45m"
@@ -39,8 +40,8 @@ If a token ever gets committed by mistake, deleting the file won't help, because
 
 1. Go to <https://discord.com/developers/applications> → **New Application**.
 2. **Bot** tab → **Reset Token** → copy the token (you'll put it in `.env`).
-3. On the same tab, under **Privileged Gateway Intents**, turn on **Presence Intent** and **Server Members Intent**.
-4. **OAuth2 → URL Generator**: tick `bot` and `applications.commands`, then under bot permissions tick `Send Messages` and `Embed Links`. Open the URL and add the bot to a server you're in.
+3. On the same tab, under **Privileged Gateway Intents**, turn on **Presence Intent**, **Server Members Intent** and **Message Content Intent** (used by `/export`). If one of these is off, the bot won't start.
+4. **OAuth2 → URL Generator**: tick `bot` and `applications.commands`, then under bot permissions tick `Send Messages`, `Embed Links`, `Attach Files` and `Read Message History`. Open the URL and add the bot to a server you're in.
 
 The bot can only see the status of people who share a server with it.
 
